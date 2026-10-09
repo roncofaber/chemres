@@ -27,12 +27,14 @@ func (r *SmilesResolver) resolve(ctx context.Context, input string, withSynonyms
 	result := CompoundResult{Input: input, ResolvedAt: time.Now().UTC()}
 
 	props, err := r.client.fetchProperties(ctx, "smiles", input, "smiles")
-	if err == errNotFound {
+	if err == ErrNotFound {
 		result.Error = "Not found in PubChem"
+		result.Status = StatusNotFound
 		return result, nil
 	}
 	if err == errBadInput {
 		result.Error = "Invalid SMILES — not recognized by PubChem"
+		result.Status = StatusError
 		return result, errBadInput
 	}
 	if err != nil {
@@ -40,44 +42,23 @@ func (r *SmilesResolver) resolve(ctx context.Context, input string, withSynonyms
 	}
 	if len(props.PropertyTable.Properties) == 0 {
 		result.Error = "Not found in PubChem"
+		result.Status = StatusNotFound
 		return result, nil
 	}
 
 	p := props.PropertyTable.Properties[0]
 	if p.CID == 0 {
 		result.Error = "Not found in PubChem"
+		result.Status = StatusNotFound
 		return result, nil
 	}
-	result.CID       = p.CID
-	result.IUPAC     = p.IUPACName
-	result.Canonical = p.CanonicalSMILES
-	if result.Canonical == "" {
-		result.Canonical = p.SMILES
-	}
-	result.Isomeric = p.IsomericSMILES
-	if result.Isomeric == "" {
-		result.Isomeric = p.ConnectivitySMILES
-	}
-	result.Formula             = p.MolecularFormula
-	result.MW                  = p.MolecularWeight
-	result.InChIKey             = p.InChIKey
-	result.InChI               = p.InChI
-	result.CommonName          = p.Title
-	result.XLogP               = p.XLogP
-	result.ExactMass           = p.ExactMass
-	result.TPSA                = p.TPSA
-	result.HBondDonorCount     = p.HBondDonorCount
-	result.HBondAcceptorCount  = p.HBondAcceptorCount
-	result.RotatableBondCount  = p.RotatableBondCount
-	result.AtomStereoCount     = p.AtomStereoCount
-	result.Charge              = p.Charge
-	result.Volume3D            = p.Volume3D
+	mapProperties(&result, p)
 
 	if withSynonyms {
 		if cas, syns, err := r.client.fetchSynonyms(ctx, p.CID); err != nil {
 			log.Printf("WARN fetchSynonyms cid=%d: %v", p.CID, err)
 		} else if cas != "" || len(syns) > 0 {
-			result.CAS     = cas
+			result.CAS = cas
 			result.Synonyms = syns
 			if result.CommonName == "" {
 				result.CommonName = firstCommonName(syns)
@@ -89,7 +70,9 @@ func (r *SmilesResolver) resolve(ctx context.Context, input string, withSynonyms
 
 func (r *SmilesResolver) Suggest(_ context.Context, _ string) ([]string, error) { return nil, nil }
 
-func (r *SmilesResolver) Batch(ctx context.Context, inputs []string) ([]CompoundResult, error) {
+// batchResolve resolves each input concurrently, capped at batchWorkers.
+// Shared by the single-system resolvers.
+func batchResolve(ctx context.Context, inputs []string, resolve func(context.Context, string, bool) (CompoundResult, error)) []CompoundResult {
 	results := make([]CompoundResult, len(inputs))
 	sem := make(chan struct{}, batchWorkers)
 	var wg sync.WaitGroup
@@ -100,15 +83,19 @@ func (r *SmilesResolver) Batch(ctx context.Context, inputs []string) ([]Compound
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			res, err := r.resolve(ctx, in, true)
+			res, err := resolve(ctx, in, true)
 			if err != nil {
-				res = CompoundResult{Input: in, Error: "API error: " + err.Error(), ResolvedAt: time.Now().UTC()}
+				res = CompoundResult{Input: in, Status: StatusError, Error: "API error: " + err.Error(), ResolvedAt: time.Now().UTC()}
 			}
 			results[idx] = res
 		}(i, input)
 	}
 	wg.Wait()
-	return results, nil
+	return results
+}
+
+func (r *SmilesResolver) Batch(ctx context.Context, inputs []string) ([]CompoundResult, error) {
+	return batchResolve(ctx, inputs, r.resolve), nil
 }
 
 func (r *SmilesResolver) BatchWithProgress(ctx context.Context, inputs []string, onResolve func(done, total int)) ([]CompoundResult, error) {

@@ -1,13 +1,16 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/roncofaber/chemres/internal/resolver"
 )
@@ -17,8 +20,6 @@ var unsafeCharsRE = regexp.MustCompile(`[^\w-]+`)
 func sanitizeFilename(name string) string {
 	return strings.Trim(unsafeCharsRE.ReplaceAllString(name, "_"), "_")
 }
-
-const pubchemBase3D = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/%s/SDF?record_type=3d"
 
 // GET /api/v1/conformer?cid=XXX&format=sdf|xyz&name=YYY
 func (h *APIHandler) Conformer(w http.ResponseWriter, r *http.Request) {
@@ -53,23 +54,15 @@ func (h *APIHandler) Conformer(w http.ResponseWriter, r *http.Request) {
 		safe = safe[:60]
 	}
 
-	resp, err := http.Get(fmt.Sprintf(pubchemBase3D, cid))
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	sdf, err := resolver.FetchConformerSDF(ctx, cid)
 	if err != nil {
+		if errors.Is(err, resolver.ErrNotFound) {
+			apiError(w, http.StatusNotFound, "no 3D conformer available for this compound")
+			return
+		}
 		apiError(w, http.StatusServiceUnavailable, "could not reach PubChem")
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusNotFound {
-		apiError(w, http.StatusNotFound, "no 3D conformer available for this compound")
-		return
-	}
-	if resp.StatusCode != http.StatusOK {
-		apiError(w, http.StatusServiceUnavailable, fmt.Sprintf("PubChem returned %d", resp.StatusCode))
-		return
-	}
-	sdf, err := io.ReadAll(resp.Body)
-	if err != nil {
-		apiError(w, http.StatusInternalServerError, "failed to read SDF")
 		return
 	}
 
@@ -126,9 +119,9 @@ func sdfToXyz(sdf, name string) (string, error) {
 	return b.String(), nil
 }
 
-const maxAPIBatchInputs  = 500
-const maxAPIInputLength  = 5000
-const maxAPIBodySize     = 1 << 20 // 1 MB
+const maxAPIBatchInputs = 500
+const maxInputLength = 5000
+const maxAPIBodySize = 1 << 20 // 1 MB
 
 type APIHandler struct {
 	resolver resolver.Resolver
@@ -165,15 +158,16 @@ func (h *APIHandler) Resolve(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusMethodNotAllowed, "method not allowed")
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAPIBodySize)
 	var req struct {
 		Input string `json:"input"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Input) == "" {
-		apiError(w, http.StatusBadRequest, "field 'input' is required")
+		apiError(w, http.StatusBadRequest, "expected JSON body with 'input' field (max 1 MB)")
 		return
 	}
 	input := strings.TrimSpace(req.Input)
-	if len(input) > maxAPIInputLength {
+	if len(input) > maxInputLength {
 		apiError(w, http.StatusBadRequest, "input exceeds maximum length of 5000 characters")
 		return
 	}
@@ -211,7 +205,7 @@ func (h *APIHandler) Batch(w http.ResponseWriter, r *http.Request) {
 		if t == "" {
 			continue
 		}
-		if len(t) > maxAPIInputLength {
+		if len(t) > maxInputLength {
 			apiError(w, http.StatusBadRequest, "one or more inputs exceed maximum length of 5000 characters")
 			return
 		}
@@ -226,7 +220,10 @@ func (h *APIHandler) Batch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := resolver.WithClientIP(r.Context(), realClientIP(r))
-	results, _ := h.resolver.BatchWithProgress(ctx, inputs, func(_, _ int) {})
+	results, err := h.resolver.BatchWithProgress(ctx, inputs, func(_, _ int) {})
+	if err != nil {
+		log.Printf("batch resolve error: %v", err)
+	}
 	writeJSON(w, http.StatusOK, results)
 }
 

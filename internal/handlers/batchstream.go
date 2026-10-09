@@ -78,9 +78,9 @@ func (h *BatchStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			hasRoles := false
 			for _, res := range snap.Results {
 				switch {
-				case res.Error == "Not found in PubChem":
+				case res.Status == resolver.StatusNotFound:
 					summary.NotFound++
-				case res.Error != "":
+				case res.Status == resolver.StatusError || res.Error != "":
 					summary.Errors++
 				default:
 					summary.Found++

@@ -82,7 +82,7 @@ func TestStore_SweepExpired(t *testing.T) {
 	id, job := s.New(1)
 
 	job.mu.Lock()
-	job.created = time.Now().Add(-11 * time.Minute)
+	job.lastActive = time.Now().Add(-11 * time.Minute)
 	job.mu.Unlock()
 
 	s.sweepOnce()

@@ -2,6 +2,26 @@
 
 ## [Unreleased]
 
+## [v1.7.0] - 2026-10-09
+
+### Added
+- Long-running batches now finish reliably: the cleanup timer measures idleness from the last progress update instead of cancelling at a fixed age
+- Static assets are cached by the browser between releases
+
+### Changed
+- Trailing `# comments` in batch input are now stripped the same way whether typed, pasted from a file, or uploaded as Excel - while SMILES triple bonds (`C#N`) are left untouched
+- The 3D conformer download is now rate limited and retried like every other PubChem request
+- The 3Dmol viewer library is now version-pinned instead of tracking latest
+
+### Fixed
+- Oversized requests to `/api/v1/resolve` and the web form are rejected cleanly instead of being read fully into memory
+- Per-IP rate limiters are dropped after idle periods instead of accumulating forever
+- Large batches no longer lose CAS numbers and synonyms when the combined CID list exceeded PubChem's URL length limit (now fetched in chunks of 100)
+- A stalled PubChem connection can no longer hang the 3D conformer endpoint forever
+- Pathological CDXML uploads can no longer hang the batch handler (obabel now runs with a 30 s timeout)
+- The web form now enforces the same 5000-character input limit as the API
+- Excel is now correctly listed as a direct dependency in go.mod
+
 ## [v1.6.1] — 2026-08-07
 
 ### Added

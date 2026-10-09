@@ -79,6 +79,7 @@ func (r *AutoResolver) resolve(ctx context.Context, input string, withSynonyms b
 			return CompoundResult{
 				Input:      input,
 				Error:      "Not a valid CAS number — check digit doesn't match. Verify the number and try again.",
+				Status:     StatusError,
 				ResolvedAt: time.Now().UTC(),
 			}, nil
 		}
@@ -151,7 +152,7 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 			})
 			res, err := entry.result, entry.err
 			if err != nil {
-				res = CompoundResult{Input: in, Error: "API error: " + err.Error(), ResolvedAt: time.Now().UTC()}
+				res = CompoundResult{Input: in, Status: StatusError, Error: "API error: " + err.Error(), ResolvedAt: time.Now().UTC()}
 			}
 			results[idx] = res
 			n := int(atomic.AddInt32(&doneCount, 1))
@@ -175,8 +176,14 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 		return results, nil
 	}
 
-	type synRes struct{ m map[int]synonymBatchEntry; err error }
-	type ghsRes struct{ m map[int]*GHSData; err error }
+	type synRes struct {
+		m   map[int]synonymBatchEntry
+		err error
+	}
+	type ghsRes struct {
+		m   map[int]*GHSData
+		err error
+	}
 
 	synCh := make(chan synRes, 1)
 	ghsCh := make(chan ghsRes, 1)
@@ -232,7 +239,7 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 				continue
 			}
 			for _, i := range idxs {
-				results[i].CAS      = entry.CAS
+				results[i].CAS = entry.CAS
 				results[i].Synonyms = entry.Synonyms
 				if results[i].CommonName == "" {
 					results[i].CommonName = firstCommonName(entry.Synonyms)

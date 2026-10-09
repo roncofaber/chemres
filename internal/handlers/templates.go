@@ -94,10 +94,10 @@ func formatHStatement(s string) template.HTML {
 }
 
 var funcMap = template.FuncMap{
-	"formatFormula":   formatFormula,
-	"compoundTitle":   compoundTitle,
-	"propFloat":       propFloat,
-	"propInt":         propInt,
+	"formatFormula":    formatFormula,
+	"compoundTitle":    compoundTitle,
+	"propFloat":        propFloat,
+	"propInt":          propInt,
 	"formatHStatement": formatHStatement,
 }
 

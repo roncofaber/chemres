@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/roncofaber/chemres/internal/jobs"
 	"github.com/roncofaber/chemres/internal/resolver"
@@ -16,6 +18,20 @@ import (
 
 const maxBatchFileSize = 5 << 20
 const maxBatchInputs = 1000
+
+// stripComment removes a full-line or trailing "# comment". A trailing comment
+// is only stripped when the # is preceded by whitespace, so SMILES triple
+// bonds (C#N) survive.
+func stripComment(line string) string {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "#") {
+		return ""
+	}
+	if i := strings.Index(line, " #"); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	return line
+}
 
 // batchSummary and batchData are used by both BatchStartHandler (indirectly) and BatchStreamHandler.
 type batchSummary struct {
@@ -64,8 +80,7 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if raw := strings.TrimSpace(r.FormValue("inputs")); raw != "" {
 		scanner := bufio.NewScanner(strings.NewReader(raw))
 		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line != "" && !strings.HasPrefix(line, "#") {
+			if line := stripComment(scanner.Text()); line != "" {
 				inputs = append(inputs, line)
 			}
 		}
@@ -94,7 +109,9 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				json.NewEncoder(w).Encode(startResponse{Error: "Could not read CDXML file."})
 				return
 			}
-			entries, err := parseCDXML(data)
+			parseCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			entries, err := parseCDXML(parseCtx, data)
+			cancel()
 			if err != nil {
 				w.Header().Set("Content-Type", "application/json")
 				json.NewEncoder(w).Encode(startResponse{Error: "Could not parse CDXML file."})
@@ -122,7 +139,7 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			for _, row := range rows {
 				if len(row) > 0 {
-					if t := strings.TrimSpace(row[0]); t != "" && !strings.HasPrefix(t, "#") {
+					if t := stripComment(row[0]); t != "" {
 						inputs = append(inputs, t)
 					}
 				}
@@ -130,11 +147,7 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else {
 			scanner := bufio.NewScanner(file)
 			for scanner.Scan() {
-				line := strings.TrimSpace(scanner.Text())
-				if i := strings.Index(line, "#"); i >= 0 {
-					line = strings.TrimSpace(line[:i])
-				}
-				if line != "" {
+				if line := stripComment(scanner.Text()); line != "" {
 					inputs = append(inputs, line)
 				}
 			}

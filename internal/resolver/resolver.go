@@ -30,24 +30,32 @@ type GHSData struct {
 	PCodes      string   `json:"p_codes,omitempty"`
 }
 
+// Result classification for batch tables and summaries. StatusError covers
+// every non-empty Error other than a plain "not found".
+const (
+	StatusNotFound = "notfound"
+	StatusError    = "error"
+)
+
 type CompoundResult struct {
-	Input      string    `json:"input"`
-	CID        int       `json:"cid"`
-	IUPAC      string    `json:"iupac"`
-	Canonical  string    `json:"canonical_smiles"`
-	Isomeric   string    `json:"isomeric_smiles"`
-	Formula    string    `json:"formula"`
-	MW         string    `json:"mw"`
-	InChIKey   string    `json:"inchikey"`
-	InChI      string    `json:"inchi,omitempty"`
-	CAS        string    `json:"cas"`
-	CommonName string    `json:"common_name"`
+	Input       string    `json:"input"`
+	CID         int       `json:"cid"`
+	IUPAC       string    `json:"iupac"`
+	Canonical   string    `json:"canonical_smiles"`
+	Isomeric    string    `json:"isomeric_smiles"`
+	Formula     string    `json:"formula"`
+	MW          string    `json:"mw"`
+	InChIKey    string    `json:"inchikey"`
+	InChI       string    `json:"inchi,omitempty"`
+	CAS         string    `json:"cas"`
+	CommonName  string    `json:"common_name"`
 	Synonyms    []string  `json:"synonyms"`
 	Suggestions []string  `json:"suggestions,omitempty"`
 	GHS         *GHSData  `json:"ghs,omitempty"`
 	Role        string    `json:"role,omitempty"`
 	ResolvedAt  time.Time `json:"resolved_at"`
 	Error       string    `json:"error,omitempty"`
+	Status      string    `json:"status,omitempty"`
 	// Computed physicochemical properties
 	XLogP              *float64 `json:"xlogp,omitempty"`
 	ExactMass          string   `json:"exact_mass,omitempty"`

@@ -58,8 +58,8 @@ func TestFetchProperties_NotFound(t *testing.T) {
 
 	c := newTestClient(srv)
 	_, err := c.fetchProperties(context.Background(), "smiles", "INVALID", "smiles")
-	if err != errNotFound {
-		t.Errorf("got %v, want errNotFound", err)
+	if err != ErrNotFound {
+		t.Errorf("got %v, want ErrNotFound", err)
 	}
 }
 
@@ -152,8 +152,8 @@ func TestFetchProperties_NoRetryOn404(t *testing.T) {
 
 	c := newTestClient(srv)
 	_, err := c.fetchProperties(context.Background(), "name", "INVALID", "")
-	if err != errNotFound {
-		t.Errorf("got %v, want errNotFound", err)
+	if err != ErrNotFound {
+		t.Errorf("got %v, want ErrNotFound", err)
 	}
 	if attempts != 1 {
 		t.Errorf("expected 1 attempt (no retry), got %d", attempts)

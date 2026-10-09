@@ -27,7 +27,7 @@ curl -X POST https://chemres.app/api/v1/resolve \
   -d '{"input": "acetone"}'
 ```
 
-### Batch resolve (up to 500 compounds)
+### Batch resolve (up to 500 compounds per request; the web UI allows up to 1000)
 
 ```bash
 curl -X POST https://chemres.app/api/v1/batch \
@@ -41,7 +41,7 @@ curl -X POST https://chemres.app/api/v1/batch \
 curl "https://chemres.app/api/v1/suggest?q=acet"
 ```
 
-Responses use snake_case JSON fields (`input`, `cid`, `iupac`, `formula`, `mw`, `cas`, `inchikey`, `canonical_smiles`, `isomeric_smiles`, `common_name`, `synonyms`, `resolved_at`, `error`). Inputs are limited to 5000 characters each. Requests are rate-limited to 4 req/s per IP via the PubChem API.
+Responses use snake_case JSON fields (`input`, `cid`, `iupac`, `formula`, `mw`, `cas`, `inchikey`, `canonical_smiles`, `isomeric_smiles`, `common_name`, `synonyms`, `resolved_at`, `error`, `status`). Inputs are limited to 5000 characters each. Requests are rate-limited to 4 req/s per IP via the PubChem API.
 
 ## Deployment
 

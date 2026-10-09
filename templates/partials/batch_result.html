@@ -43,11 +43,11 @@
       <tbody>
         {{range .Results}}
         {{$found := eq .Error ""}}
-        <tr data-status="{{if .Error}}{{if eq .Error "Not found in PubChem"}}notfound{{else}}error{{end}}{{else}}found{{end}}"{{if $found}} class="expandable-row"{{end}}>
+        <tr data-status="{{if .Status}}{{.Status}}{{else if .Error}}error{{else}}found{{end}}"{{if $found}} class="expandable-row"{{end}}>
           <td class="col-code">{{.Input}}</td>
           {{if $.HasRoles}}<td class="col-role">{{.Role}}</td>{{end}}
           <td class="col-status">
-            {{if .Error}}{{if eq .Error "Not found in PubChem"}}<span class="chip warn">Not found</span>{{else}}<span class="chip error-tag" title="{{.Error}}">Error</span><button class="btn-retry" data-input="{{.Input}}" title="Retry">↺</button>{{end}}
+            {{if .Error}}{{if eq .Status "notfound"}}<span class="chip warn">Not found</span>{{else}}<span class="chip error-tag" title="{{.Error}}">Error</span><button class="btn-retry" data-input="{{.Input}}" title="Retry">↺</button>{{end}}
             {{else}}<span class="chip valid">Found</span>{{end}}
           </td>
           <td class="col-name">{{.IUPAC}}</td>

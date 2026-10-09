@@ -19,7 +19,7 @@ func newSmilesTestServer(t *testing.T) *httptest.Server {
 				PropertyTable: propertyTable{Properties: []propertyRow{{
 					CID: 180, IUPACName: "propan-2-one",
 					MolecularFormula: "C3H6O", MolecularWeight: "58.08",
-					InChIKey: "CSCPPACGZOOCGX-UHFFFAOYSA-N",
+					InChIKey:        "CSCPPACGZOOCGX-UHFFFAOYSA-N",
 					CanonicalSMILES: "CC(C)=O", IsomericSMILES: "CC(C)=O",
 				}}},
 			})

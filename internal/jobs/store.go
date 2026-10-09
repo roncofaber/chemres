@@ -22,20 +22,23 @@ type Snapshot struct {
 }
 
 type Job struct {
-	mu       sync.Mutex
-	total    int
-	done     int
-	finished bool
-	results  []resolver.CompoundResult
-	err      error
-	created  time.Time
-	Ctx      context.Context
-	cancel   context.CancelFunc
+	mu         sync.Mutex
+	total      int
+	done       int
+	finished   bool
+	results    []resolver.CompoundResult
+	err        error
+	lastActive time.Time
+	Ctx        context.Context
+	cancel     context.CancelFunc
 }
 
+// Incr doubles as a keepalive: the sweep timer measures idleness from the
+// last progress tick, so a long-running batch is never cancelled mid-run.
 func (j *Job) Incr() {
 	j.mu.Lock()
 	j.done++
+	j.lastActive = time.Now()
 	j.mu.Unlock()
 }
 
@@ -83,10 +86,10 @@ func (s *Store) New(total int) (string, *Job) {
 	id := hex.EncodeToString(b)
 	ctx, cancel := context.WithCancel(context.Background())
 	job := &Job{
-		total:   total,
-		created: time.Now(),
-		Ctx:     ctx,
-		cancel:  cancel,
+		total:      total,
+		lastActive: time.Now(),
+		Ctx:        ctx,
+		cancel:     cancel,
 	}
 	s.jobs.Store(id, job)
 	return id, job
@@ -105,7 +108,7 @@ func (s *Store) sweepOnce() {
 	s.jobs.Range(func(k, v interface{}) bool {
 		job := v.(*Job)
 		job.mu.Lock()
-		expired := now.Sub(job.created) > TTL
+		expired := now.Sub(job.lastActive) > TTL
 		if expired {
 			job.cancel()
 		}

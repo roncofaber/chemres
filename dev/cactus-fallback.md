@@ -1,5 +1,7 @@
 # Cactus Fallback Resolver
 
+> Status: parked - designed and validated against the live API, but not implemented.
+
 ## What is Cactus?
 
 NCI/CADD Chemical Identifier Resolver, operated by the National Cancer Institute.  

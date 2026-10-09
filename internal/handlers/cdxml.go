@@ -2,12 +2,14 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"encoding/xml"
 	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // BatchEntry is an input identifier with its reaction role.
@@ -24,8 +26,8 @@ type cdxmlStep struct {
 }
 
 // parseCDXML extracts batch entries (identifier + role) from raw CDXML bytes.
-func parseCDXML(data []byte) ([]BatchEntry, error) {
-	smilesMap, err := cdxmlToSMILES(data)
+func parseCDXML(ctx context.Context, data []byte) ([]BatchEntry, error) {
+	smilesMap, err := cdxmlToSMILES(ctx, data)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +63,7 @@ func parseCDXML(data []byte) ([]BatchEntry, error) {
 }
 
 // cdxmlToSMILES runs obabel on the CDXML data and returns fragmentID → SMILES.
-func cdxmlToSMILES(data []byte) (map[string]string, error) {
+func cdxmlToSMILES(ctx context.Context, data []byte) (map[string]string, error) {
 	f, err := os.CreateTemp("", "chemres-*.cdxml")
 	if err != nil {
 		return nil, fmt.Errorf("cdxml temp file: %w", err)
@@ -74,7 +76,9 @@ func cdxmlToSMILES(data []byte) (map[string]string, error) {
 	f.Close()
 
 	// obabel exits non-zero when some molecules fail; partial output is still useful.
-	out, _ := exec.Command("obabel", f.Name(), "-osmi").Output()
+	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	out, _ := exec.CommandContext(runCtx, "obabel", f.Name(), "-osmi").Output()
 
 	m := make(map[string]string)
 	for _, line := range strings.Split(string(out), "\n") {

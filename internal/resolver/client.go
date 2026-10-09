@@ -13,12 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/time/rate"
 )
 
 const pubchemBase = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
+const pubchemViewBase = "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view"
 const pubchemAutocomplete = "https://pubchem.ncbi.nlm.nih.gov/rest/autocomplete"
 const propertyFields = "IUPACName,MolecularFormula,MolecularWeight,InChIKey,CanonicalSMILES,IsomericSMILES,SMILES,ConnectivitySMILES,Title," +
 	"InChI,XLogP,ExactMass,TPSA,HBondDonorCount,HBondAcceptorCount,RotatableBondCount,AtomStereoCount,Charge,Volume3D"
@@ -31,9 +33,9 @@ const (
 
 var retryBackoffs = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 1000 * time.Millisecond}
 
-var errNotFound = errors.New("not found")
+var ErrNotFound = errors.New("not found")
 var errBadInput = errors.New("bad input")
-var casRE      = regexp.MustCompile(`^\d+-\d+-\d+$`)
+var casRE = regexp.MustCompile(`^\d+-\d+-\d+$`)
 var inchiKeyRE = regexp.MustCompile(`^[A-Z]{14}-[A-Z]{10}-[A-Z]$`)
 
 // isValidCAS reports whether s has correct CAS Registry Number shape AND check digit.
@@ -70,27 +72,57 @@ func firstCommonName(synonyms []string) string {
 	return ""
 }
 
+// limiterIdleTTL is how long a per-IP rate limiter survives without traffic
+// before the sweep goroutine drops it.
+const limiterIdleTTL = 10 * time.Minute
+
+type limiterEntry struct {
+	lim      *rate.Limiter
+	lastSeen atomic.Int64
+}
+
 type pubchemClient struct {
 	baseURL          string
+	viewBase         string
 	autocompleteBase string
 	http             *http.Client
 	limiters         sync.Map
 }
 
 func newPubchemClient() *pubchemClient {
-	return &pubchemClient{
+	c := &pubchemClient{
 		baseURL:          pubchemBase,
+		viewBase:         pubchemViewBase,
 		autocompleteBase: pubchemAutocomplete,
 		http:             &http.Client{Timeout: 15 * time.Second},
 	}
+	go func() {
+		ticker := time.NewTicker(time.Minute)
+		for range ticker.C {
+			c.sweepLimiters()
+		}
+	}()
+	return c
 }
 
 func (c *pubchemClient) limiterFor(ip string) *rate.Limiter {
 	if ip == "" {
 		return nil
 	}
-	v, _ := c.limiters.LoadOrStore(ip, rate.NewLimiter(rateLimitPerSec, rateBurst))
-	return v.(*rate.Limiter)
+	v, _ := c.limiters.LoadOrStore(ip, &limiterEntry{lim: rate.NewLimiter(rateLimitPerSec, rateBurst)})
+	e := v.(*limiterEntry)
+	e.lastSeen.Store(time.Now().UnixNano())
+	return e.lim
+}
+
+func (c *pubchemClient) sweepLimiters() {
+	cutoff := time.Now().Add(-limiterIdleTTL).UnixNano()
+	c.limiters.Range(func(k, v any) bool {
+		if v.(*limiterEntry).lastSeen.Load() < cutoff {
+			c.limiters.Delete(k)
+		}
+		return true
+	})
 }
 
 func isTransient(statusCode int, err error) bool {
@@ -230,7 +262,7 @@ func (c *pubchemClient) fetchProperties(ctx context.Context, namespace, identifi
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return propertyResponse{}, errNotFound
+		return propertyResponse{}, ErrNotFound
 	}
 	if resp.StatusCode == http.StatusBadRequest {
 		return propertyResponse{}, errBadInput
@@ -245,6 +277,34 @@ func (c *pubchemClient) fetchProperties(ctx context.Context, namespace, identifi
 	return result, nil
 }
 
+// mapProperties copies a PubChem property row into a result, falling back to
+// the deprecated field names when the preferred ones are absent.
+func mapProperties(result *CompoundResult, p propertyRow) {
+	result.CID = p.CID
+	result.IUPAC = p.IUPACName
+	result.Canonical = p.CanonicalSMILES
+	if result.Canonical == "" {
+		result.Canonical = p.SMILES
+	}
+	result.Isomeric = p.IsomericSMILES
+	if result.Isomeric == "" {
+		result.Isomeric = p.ConnectivitySMILES
+	}
+	result.Formula = p.MolecularFormula
+	result.MW = p.MolecularWeight
+	result.InChIKey = p.InChIKey
+	result.InChI = p.InChI
+	result.CommonName = p.Title
+	result.XLogP = p.XLogP
+	result.ExactMass = p.ExactMass
+	result.TPSA = p.TPSA
+	result.HBondDonorCount = p.HBondDonorCount
+	result.HBondAcceptorCount = p.HBondAcceptorCount
+	result.RotatableBondCount = p.RotatableBondCount
+	result.AtomStereoCount = p.AtomStereoCount
+	result.Charge = p.Charge
+	result.Volume3D = p.Volume3D
+}
 
 func (c *pubchemClient) fetchSynonyms(ctx context.Context, cid int) (cas string, synonyms []string, err error) {
 	u := fmt.Sprintf("%s/compound/cid/%d/synonyms/JSON", c.baseURL, cid)
@@ -280,14 +340,35 @@ func (c *pubchemClient) fetchSynonyms(ctx context.Context, cid int) (cas string,
 	return cas, synonyms, nil
 }
 
-
 type synonymBatchEntry struct {
 	CAS      string
 	Synonyms []string
 }
 
-// fetchSynonymsBatch fetches synonyms for a list of CIDs in one request.
+// synonymsChunkSize keeps each request's CID list well under URL length limits.
+const synonymsChunkSize = 100
+
+// fetchSynonymsBatch fetches synonyms for a list of CIDs, chunked so the
+// request URL stays within the limits PubChem accepts.
 func (c *pubchemClient) fetchSynonymsBatch(ctx context.Context, cids []int) (map[int]synonymBatchEntry, error) {
+	if len(cids) == 0 {
+		return nil, nil
+	}
+	out := make(map[int]synonymBatchEntry, len(cids))
+	for start := 0; start < len(cids); start += synonymsChunkSize {
+		end := min(start+synonymsChunkSize, len(cids))
+		m, err := c.fetchSynonymsChunk(ctx, cids[start:end])
+		if err != nil {
+			return nil, err
+		}
+		for cid, entry := range m {
+			out[cid] = entry
+		}
+	}
+	return out, nil
+}
+
+func (c *pubchemClient) fetchSynonymsChunk(ctx context.Context, cids []int) (map[int]synonymBatchEntry, error) {
 	if len(cids) == 0 {
 		return nil, nil
 	}
@@ -339,8 +420,8 @@ type ghsMarkup struct {
 }
 
 type ghsStringWithMarkup struct {
-	String string       `json:"String"`
-	Markup []ghsMarkup  `json:"Markup"`
+	String string      `json:"String"`
+	Markup []ghsMarkup `json:"Markup"`
 }
 
 type ghsValue struct {
@@ -378,7 +459,7 @@ type ghsResponse struct {
 
 // fetchGHS returns GHS classification for the given CID, or nil if none / not classified.
 func (c *pubchemClient) fetchGHS(ctx context.Context, cid int) (*GHSData, error) {
-	u := fmt.Sprintf("https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/%d/JSON?heading=GHS+Classification", cid)
+	u := fmt.Sprintf("%s/data/compound/%d/JSON?heading=GHS+Classification", c.viewBase, cid)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err

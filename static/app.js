@@ -33,7 +33,9 @@ function currentTheme() {
 }
 
 /* ── Structure utilities ────────────────────────────────────────── */
-function copyAsPng(svgEl, btn) {
+// svgToPngBlob renders an SVG element onto a white canvas and hands the PNG
+// blob to callback.
+function svgToPngBlob(svgEl, callback) {
   var src = new XMLSerializer().serializeToString(svgEl);
   if (!src.match(/xmlns=/)) src = src.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
   var blob = new Blob([src], {type: 'image/svg+xml;charset=utf-8'});
@@ -48,16 +50,20 @@ function copyAsPng(svgEl, btn) {
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.drawImage(img, 0, 0);
     URL.revokeObjectURL(url);
-    canvas.toBlob(function(pngBlob) {
-      function flash() {
-        btn.classList.add('copy-btn--done');
-        setTimeout(function() { btn.classList.remove('copy-btn--done'); }, 1500);
-      }
-      navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})])
-        .then(flash).catch(flash);
-    }, 'image/png');
+    canvas.toBlob(callback, 'image/png');
   };
   img.src = url;
+}
+
+function copyAsPng(svgEl, btn) {
+  svgToPngBlob(svgEl, function(pngBlob) {
+    function flash() {
+      btn.classList.add('copy-btn--done');
+      setTimeout(function() { btn.classList.remove('copy-btn--done'); }, 1500);
+    }
+    navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})])
+      .then(flash).catch(flash);
+  });
 }
 
 function downloadSvg(svgEl, name) {
@@ -87,30 +93,14 @@ function copyText(btn, text) {
 
 /* ── Structure downloads ────────────────────────────────────────── */
 function downloadPng(svgEl, name) {
-  var src = new XMLSerializer().serializeToString(svgEl);
-  if (!src.match(/xmlns=/)) src = src.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
-  var blob = new Blob([src], {type: 'image/svg+xml;charset=utf-8'});
-  var url  = URL.createObjectURL(blob);
-  var img  = new Image();
-  img.onload = function() {
-    var canvas = document.createElement('canvas');
-    canvas.width  = img.naturalWidth  || 420;
-    canvas.height = img.naturalHeight || 360;
-    var ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0);
-    URL.revokeObjectURL(url);
-    canvas.toBlob(function(pngBlob) {
-      var dlUrl = URL.createObjectURL(pngBlob);
-      var a = document.createElement('a');
-      a.href = dlUrl;
-      a.download = (name || 'structure').replace(/[^\w-]/g, '_').substring(0, 60) + '.png';
-      document.body.appendChild(a); a.click(); document.body.removeChild(a);
-      URL.revokeObjectURL(dlUrl);
-    }, 'image/png');
-  };
-  img.src = url;
+  svgToPngBlob(svgEl, function(pngBlob) {
+    var dlUrl = URL.createObjectURL(pngBlob);
+    var a = document.createElement('a');
+    a.href = dlUrl;
+    a.download = (name || 'structure').replace(/[^\w-]/g, '_').substring(0, 60) + '.png';
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    URL.revokeObjectURL(dlUrl);
+  });
 }
 
 function dataUriToBlob(dataUri) {
@@ -139,25 +129,6 @@ function downloadPngDataUri(dataUri, name) {
   a.href = dataUri;
   a.download = (name || 'structure').replace(/[^\w-]/g, '_').substring(0, 60) + '_3d.png';
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
-}
-
-function sdfToXyz(sdf, name) {
-  var lines = sdf.split('\n');
-  if (lines.length < 4) return null;
-  var atomCount = parseInt(lines[3].substring(0, 3).trim(), 10);
-  if (isNaN(atomCount) || atomCount <= 0) return null;
-  var atoms = [];
-  for (var i = 0; i < atomCount; i++) {
-    var line = lines[4 + i] || '';
-    var x = parseFloat(line.substring(0, 10));
-    var y = parseFloat(line.substring(10, 20));
-    var z = parseFloat(line.substring(20, 30));
-    var elem = line.substring(31, 34).trim();
-    if (!elem || isNaN(x)) break;
-    atoms.push(elem + '  ' + x.toFixed(4) + '  ' + y.toFixed(4) + '  ' + z.toFixed(4));
-  }
-  if (!atoms.length) return null;
-  return atoms.length + '\n' + (name || 'compound') + '\n' + atoms.join('\n');
 }
 
 function downloadFromCid(cid, name, format) {
@@ -226,7 +197,7 @@ function load3Dmol() {
   if (_3dmolPromise) return _3dmolPromise;
   _3dmolPromise = new Promise(function(resolve, reject) {
     var s = document.createElement('script');
-    s.src = 'https://unpkg.com/3dmol/build/3Dmol-min.js';
+    s.src = 'https://unpkg.com/3dmol@2.5.5/build/3Dmol-min.js';
     s.onload  = resolve;
     s.onerror = reject;
     document.head.appendChild(s);

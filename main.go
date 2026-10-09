@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -36,22 +37,31 @@ func securityHeaders(next http.Handler) http.Handler {
 }
 
 func main() {
-	tmpl  := handlers.MustLoadTemplates("templates")
-	r     := resolver.NewAutoResolver()
+	tmpl := handlers.MustLoadTemplates("templates")
+	r := resolver.NewAutoResolver()
 	store := jobs.NewStore()
 
 	api := handlers.NewAPIHandler(r)
 
 	mux := http.NewServeMux()
-	mux.Handle("/static/",      http.StripPrefix("/static/", http.FileServer(http.Dir("static"))))
-	mux.Handle("/export",       handlers.NewExportHandler(tmpl))
-	mux.Handle("/resolve",      handlers.NewResolveHandler(tmpl, r))
-	mux.Handle("/batch/start",  handlers.NewBatchStartHandler(tmpl, r, store))
+	staticFiles := http.FileServer(http.Dir("static"))
+	mux.Handle("/static/", http.StripPrefix("/static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		// Assets are cache-busted with ?v=<version>, so they can be cached hard.
+		w.Header().Set("Cache-Control", "public, max-age=604800")
+		staticFiles.ServeHTTP(w, r)
+	})))
+	mux.Handle("/export", handlers.NewExportHandler(tmpl))
+	mux.Handle("/resolve", handlers.NewResolveHandler(tmpl, r))
+	mux.Handle("/batch/start", handlers.NewBatchStartHandler(tmpl, r, store))
 	mux.Handle("/batch/stream", handlers.NewBatchStreamHandler(tmpl, r, store))
-	mux.Handle("/suggest",      handlers.NewSuggestHandler(tmpl, r))
-	mux.HandleFunc("/api/v1/resolve",   api.Resolve)
-	mux.HandleFunc("/api/v1/batch",     api.Batch)
-	mux.HandleFunc("/api/v1/suggest",   api.Suggest)
+	mux.Handle("/suggest", handlers.NewSuggestHandler(tmpl, r))
+	mux.HandleFunc("/api/v1/resolve", api.Resolve)
+	mux.HandleFunc("/api/v1/batch", api.Batch)
+	mux.HandleFunc("/api/v1/suggest", api.Suggest)
 	mux.HandleFunc("/api/v1/conformer", api.Conformer)
 
 	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
