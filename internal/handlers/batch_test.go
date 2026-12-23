@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"html/template"
 	"mime/multipart"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/roncofaber/chemres/internal/jobs"
 	"github.com/roncofaber/chemres/internal/resolver"
+
+	"github.com/xuri/excelize/v2"
 )
 
 func mustParseBatchTemplate(t *testing.T) *template.Template {
@@ -106,3 +109,18 @@ func TestBatchStartHandler_SkipsComments(t *testing.T) {
 
 // Satisfy compiler — stubResolver.BatchWithProgress already defined in resolve_test.go
 var _ context.Context = context.Background()
+
+func TestExcelInputs_StopsPastBatchLimit(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	for i := 1; i <= maxBatchInputs+50; i++ {
+		f.SetCellValue("Sheet1", fmt.Sprintf("A%d", i), "acetone")
+	}
+	got, err := excelInputs(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != maxBatchInputs+1 {
+		t.Errorf("read %d inputs, want %d", len(got), maxBatchInputs+1)
+	}
+}

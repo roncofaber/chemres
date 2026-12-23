@@ -26,5 +26,5 @@ Good: "Fixed wrong hazard classification showing for some compounds."
 
 ## Deployment
 
-- Docker image: `debian:bookworm-slim` runtime (not `alpine`) — required for `openbabel`, which Alpine 3.20 dropped from its repositories
+- Docker image: `debian:trixie-slim` runtime (not `alpine`) — required for `openbabel`, which Alpine 3.20 dropped from its repositories
 - `obabel` is a hard dependency for CDXML batch uploads (ChemDraw reaction files → SMILES)

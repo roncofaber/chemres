@@ -8,6 +8,9 @@ import (
 type BatchOpts struct {
 	Synonyms bool
 	GHS      bool
+	// OnGHS, if set, reports progress of the per-compound hazard lookups that
+	// follow resolution. It may be called concurrently.
+	OnGHS func(done, total int)
 }
 
 type batchOptsKey struct{}

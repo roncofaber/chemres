@@ -2,6 +2,33 @@
 
 ## [Unreleased]
 
+### Added
+- Hazard data now shows for single SMILES lookups
+- Batch progress now covers the hazard lookup phase
+- Structures drawn above or below a ChemDraw arrow are now resolved
+
+### Changed
+- Canceling, clearing or closing a batch now stops it on the server
+- Each user can run up to 5 batches at once
+- 3D structure downloads now count toward the rate limit
+- Requests to PubChem are now capped at 5 per second across all users
+- Go 1.26 or newer is now required to build
+
+### Fixed
+- `canonical_smiles` and `isomeric_smiles` no longer have their values swapped
+- 2D structures now show stereochemistry
+- EC numbers are no longer shown as CAS numbers or rejected as invalid ones
+- Reagents such as 2-propanol and 1,4-dioxane are no longer dropped from ChemDraw files
+- ChemDraw intermediates now keep both their product and reactant roles
+- ChemDraw results now appear in reaction order
+- Large batches with hazard data no longer lose their connection
+- CSV export no longer fails for large batches
+- Retrying a batch row now keeps its role and options and updates the CSV export
+- Batch error messages are no longer replaced by "Connection lost"
+- Copying a structure image no longer reports success when it failed
+- Oversized Excel and ChemDraw files can no longer overload the server
+- Link previews now show an image
+
 ## [v1.7.0] - 2026-10-09
 
 ### Added

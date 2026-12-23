@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,41 +26,19 @@ type cdxmlStep struct {
 	Below     string `xml:"ReactionStepObjectsBelowArrow,attr"`
 }
 
-// parseCDXML extracts batch entries (identifier + role) from raw CDXML bytes.
+// maxCDXMLRefs bounds the objects a reaction scheme may reference.
+const maxCDXMLRefs = 2 * maxBatchInputs
+
+var errTooManyRefs = errors.New("cdxml: too many objects in reaction scheme")
+
+// parseCDXML extracts batch entries (identifier + role) from raw CDXML bytes,
+// in reaction order. A compound with several roles yields one entry per role.
 func parseCDXML(ctx context.Context, data []byte) ([]BatchEntry, error) {
-	smilesMap, err := cdxmlToSMILES(ctx, data)
+	smiles, err := cdxmlToSMILES(ctx, data)
 	if err != nil {
 		return nil, err
 	}
-
-	fragRoles, condTexts := cdxmlRoles(data)
-
-	seen := map[string]bool{}
-	var entries []BatchEntry
-
-	for fragID, smiles := range smilesMap {
-		role := fragRoles[fragID]
-		if role == "" {
-			continue
-		}
-		key := smiles + "\x00" + role
-		if !seen[key] {
-			seen[key] = true
-			entries = append(entries, BatchEntry{Input: smiles, Role: role})
-		}
-	}
-
-	for _, ct := range condTexts {
-		for _, tok := range splitCondText(ct.text) {
-			key := tok + "\x00" + ct.role
-			if !seen[key] {
-				seen[key] = true
-				entries = append(entries, BatchEntry{Input: tok, Role: ct.role})
-			}
-		}
-	}
-
-	return entries, nil
+	return cdxmlEntries(data, smiles)
 }
 
 // cdxmlToSMILES runs obabel on the CDXML data and returns fragmentID → SMILES.
@@ -75,13 +54,20 @@ func cdxmlToSMILES(ctx context.Context, data []byte) (map[string]string, error) 
 	}
 	f.Close()
 
-	// obabel exits non-zero when some molecules fail; partial output is still useful.
 	runCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	out, _ := exec.CommandContext(runCtx, "obabel", f.Name(), "-osmi").Output()
+	out, err := exec.CommandContext(runCtx, "obabel", f.Name(), "-osmi").Output()
+	if runCtx.Err() != nil {
+		return nil, fmt.Errorf("obabel: %w", runCtx.Err())
+	}
+	// obabel exits non-zero when some molecules fail; partial output is still useful.
+	var exitErr *exec.ExitError
+	if err != nil && !errors.As(err, &exitErr) {
+		return nil, fmt.Errorf("obabel: %w", err)
+	}
 
 	m := make(map[string]string)
-	for _, line := range strings.Split(string(out), "\n") {
+	for line := range strings.SplitSeq(string(out), "\n") {
 		parts := strings.SplitN(strings.TrimSpace(line), "\t", 2)
 		if len(parts) < 2 {
 			continue
@@ -96,152 +82,176 @@ func cdxmlToSMILES(ctx context.Context, data []byte) (map[string]string, error) 
 	return m, nil
 }
 
-type condEntry struct{ role, text string }
-
-// cdxmlRoles parses reaction steps and returns:
-//   - fragRoles: fragmentID → role string ("Reactant (R1)", "Product (R1)", …)
-//   - conditions: condition text entries with roles
-func cdxmlRoles(data []byte) (fragRoles map[string]string, conditions []condEntry) {
-	fragRoles = make(map[string]string)
-
+// cdxmlEntries walks the reaction steps, turning drawn structures into SMILES
+// and text above or below the arrow into chemical names.
+func cdxmlEntries(data []byte, smiles map[string]string) ([]BatchEntry, error) {
 	var doc struct {
 		XMLName xml.Name    `xml:"CDXML"`
 		Steps   []cdxmlStep `xml:"page>scheme>step"`
 	}
-	xml.Unmarshal(data, &doc) //nolint:errcheck
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		return nil, fmt.Errorf("cdxml: %w", err)
+	}
 
+	type stepRefs struct {
+		ids      []string
+		role     string
+		withText bool
+	}
+	var refs []stepRefs
+	wanted := map[string]bool{}
+	total := 0
 	for i, step := range doc.Steps {
-		rxn := fmt.Sprintf("R%d", i+1)
+		for _, sr := range []stepRefs{
+			{strings.Fields(step.Reactants), "Reactant", false},
+			{strings.Fields(step.Above), "Reagent", true},
+			{strings.Fields(step.Below), "Condition", true},
+			{strings.Fields(step.Products), "Product", false},
+		} {
+			sr.role = fmt.Sprintf("%s (R%d)", sr.role, i+1)
+			total += len(sr.ids)
+			for _, id := range sr.ids {
+				wanted[id] = true
+			}
+			refs = append(refs, sr)
+		}
+	}
+	if total > maxCDXMLRefs {
+		return nil, errTooManyRefs
+	}
 
-		for _, id := range splitIDs(step.Reactants) {
-			for _, fid := range resolveGroupOrFrag(data, id) {
-				fragRoles[fid] = "Reactant (" + rxn + ")"
-			}
+	objects := indexCDXML(data, wanted)
+	seen := map[BatchEntry]bool{}
+	var entries []BatchEntry
+	add := func(input, role string) {
+		e := BatchEntry{Input: input, Role: role}
+		if !seen[e] {
+			seen[e] = true
+			entries = append(entries, e)
 		}
-		for _, id := range splitIDs(step.Products) {
-			for _, fid := range resolveGroupOrFrag(data, id) {
-				fragRoles[fid] = "Product (" + rxn + ")"
+	}
+	for _, sr := range refs {
+		for _, id := range sr.ids {
+			obj := objects[id]
+			if obj == nil {
+				continue
 			}
-		}
-		for _, id := range splitIDs(step.Above) {
-			if text := elementText(data, id); text != "" {
-				conditions = append(conditions, condEntry{"Reagent (" + rxn + ")", text})
+			for _, fid := range obj.fragments {
+				if s := smiles[fid]; s != "" {
+					add(s, sr.role)
+				}
 			}
-		}
-		for _, id := range splitIDs(step.Below) {
-			if text := elementText(data, id); text != "" {
-				conditions = append(conditions, condEntry{"Condition (" + rxn + ")", text})
+			// Text inside a drawn structure is atom labels, not a name.
+			if sr.withText && len(obj.fragments) == 0 {
+				for _, tok := range splitCondText(obj.text) {
+					add(tok, sr.role)
+				}
 			}
 		}
 	}
-	return
+	return entries, nil
 }
 
-// resolveGroupOrFrag returns the fragment IDs for an element: if the element is a
-// <group>, returns its contained <fragment> IDs; otherwise returns the ID itself.
-func resolveGroupOrFrag(data []byte, id string) []string {
-	dec := xml.NewDecoder(bytes.NewReader(data))
-	depth, targetDepth := 0, 0
-	inTarget := false
-	var fragIDs []string
+// cdxmlObject is a page object referenced by a reaction step.
+type cdxmlObject struct {
+	fragments []string // its own ID for a fragment, the child fragments for a group
+	text      string
+}
 
-	for {
-		tok, err := dec.Token()
-		if err != nil {
-			break
-		}
-		switch t := tok.(type) {
-		case xml.StartElement:
-			depth++
-			if !inTarget {
-				for _, a := range t.Attr {
-					if a.Name.Local == "id" && a.Value == id {
-						inTarget = true
-						targetDepth = depth
-						if t.Name.Local != "group" {
-							return []string{id}
-						}
-					}
-				}
-			} else if depth == targetDepth+1 && t.Name.Local == "fragment" {
-				for _, a := range t.Attr {
-					if a.Name.Local == "id" {
-						fragIDs = append(fragIDs, a.Value)
-					}
-				}
-			}
-		case xml.EndElement:
-			if inTarget && depth == targetDepth {
-				if len(fragIDs) > 0 {
-					return fragIDs
-				}
-				return []string{id}
-			}
-			depth--
-		}
+// indexCDXML collects the wanted objects in a single pass over the document.
+func indexCDXML(data []byte, wanted map[string]bool) map[string]*cdxmlObject {
+	type frame struct {
+		obj       *cdxmlObject
+		group     bool
+		textStart int
 	}
-	return []string{id}
-}
+	objects := make(map[string]*cdxmlObject, len(wanted))
+	var stack []frame
+	var text []string
 
-// elementText extracts all character data from the subtree of the element with the given ID.
-func elementText(data []byte, id string) string {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	depth, targetDepth := 0, 0
-	inTarget := false
-	var parts []string
-
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			break
+			return objects
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
-			depth++
-			if !inTarget {
-				for _, a := range t.Attr {
-					if a.Name.Local == "id" && a.Value == id {
-						inTarget = true
-						targetDepth = depth
-					}
+			id := ""
+			for _, a := range t.Attr {
+				if a.Name.Local == "id" {
+					id = a.Value
 				}
 			}
-		case xml.EndElement:
-			if inTarget && depth == targetDepth {
-				inTarget = false
+			isFragment := t.Name.Local == "fragment"
+			if isFragment && len(stack) > 0 {
+				if parent := stack[len(stack)-1]; parent.group && parent.obj != nil {
+					parent.obj.fragments = append(parent.obj.fragments, id)
+				}
 			}
-			depth--
+			fr := frame{group: t.Name.Local == "group", textStart: len(text)}
+			if wanted[id] && objects[id] == nil {
+				fr.obj = &cdxmlObject{}
+				if isFragment {
+					fr.obj.fragments = []string{id}
+				}
+				objects[id] = fr.obj
+			}
+			stack = append(stack, fr)
+		case xml.EndElement:
+			fr := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if fr.obj != nil {
+				fr.obj.text = joinText(text[fr.textStart:])
+			}
 		case xml.CharData:
-			if inTarget {
-				if s := strings.TrimSpace(string(t)); s != "" {
-					parts = append(parts, s)
-				}
+			if s := strings.TrimSpace(string(t)); s != "" {
+				text = append(text, s)
 			}
 		}
 	}
-	return strings.Join(parts, " ")
 }
 
-func splitIDs(s string) []string {
-	if s = strings.TrimSpace(s); s == "" {
-		return nil
+// joinText joins text runs with spaces, up to maxInputLength bytes.
+func joinText(parts []string) string {
+	var b strings.Builder
+	for _, p := range parts {
+		if b.Len()+len(p) > maxInputLength {
+			break
+		}
+		if b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(p)
 	}
-	return strings.Fields(s)
+	return b.String()
 }
 
 var (
+	// Parentheses inside a name, as in Pd(OAc)2, are part of it; those set off
+	// by a space or holding an amount are notes.
+	parenRE = regexp.MustCompile(`\s+\([^)]*\)|\(\s*[\d.]+\s*(?:equiv|eq|mol|mmol|mL|mg|g|M|%)\b?[^)]*\)`)
+	// Commas in locants (1,4- or N,N-) do not separate chemicals.
+	locantRE    = regexp.MustCompile(`\b(?:\d+[a-z]?|[NOSP])'*(?:,(?:\d+[a-z]?|[NOSP])'*)+-`)
 	condSplitRE = regexp.MustCompile(`[,;\n]+`)
-	condSkipRE  = regexp.MustCompile(`(?i)^\d|°|\d+\s*(h|min|M)\b|^rt$|^reflux$|^overnight$`)
-	parenRE     = regexp.MustCompile(`\s*\(.*?\)`)
+	amountRE    = regexp.MustCompile(`(?i)^\d+(?:\.\d+)?\s*(?:equiv\.?|eq\.?|mol\s*%|wt\s*%|%|mmol|mol|mL|µL|mg|g)(?:\s+|$)`)
+	condSkipRE  = regexp.MustCompile(`(?i)°|^[\d.\s%-]+$|\d\s*(?:h|min|M)\b` +
+		`|^\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s*(?:hrs?|hours?|mins?|minutes?|s|sec|d|days?|N|mM|atm|bar|psi|K|W|nm|C)\b` +
+		`|^rt$|^reflux$|^overnight$`)
 )
 
 // splitCondText splits a condition string into resolvable chemical name tokens,
-// stripping temperature/time/parenthetical qualifiers.
+// stripping temperature, time, amount and parenthetical qualifiers.
 func splitCondText(text string) []string {
+	const comma = "\x00"
+	text = parenRE.ReplaceAllString(text, "")
+	text = locantRE.ReplaceAllStringFunc(text, func(s string) string {
+		return strings.ReplaceAll(s, ",", comma)
+	})
 	var result []string
 	for _, tok := range condSplitRE.Split(text, -1) {
-		tok = parenRE.ReplaceAllString(tok, "")
-		tok = strings.TrimSpace(tok)
+		tok = strings.TrimSpace(strings.ReplaceAll(tok, comma, ","))
+		tok = strings.TrimSpace(amountRE.ReplaceAllString(tok, ""))
 		if len([]rune(tok)) < 2 || condSkipRE.MatchString(tok) {
 			continue
 		}

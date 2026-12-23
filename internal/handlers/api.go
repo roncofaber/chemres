@@ -54,7 +54,7 @@ func (h *APIHandler) Conformer(w http.ResponseWriter, r *http.Request) {
 		safe = safe[:60]
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(resolver.WithClientIP(r.Context(), realClientIP(r)), 30*time.Second)
 	defer cancel()
 	sdf, err := resolver.FetchConformerSDF(ctx, cid)
 	if err != nil {
@@ -97,7 +97,7 @@ func sdfToXyz(sdf, name string) (string, error) {
 		return "", fmt.Errorf("invalid atom count")
 	}
 	var atoms []string
-	for i := 0; i < atomCount; i++ {
+	for i := range atomCount {
 		line := lines[4+i]
 		if len(line) < 34 {
 			break

@@ -6,11 +6,28 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/roncofaber/chemres/internal/jobs"
 	"github.com/roncofaber/chemres/internal/resolver"
 )
+
+// keepaliveInterval stays below the idle timeouts of the proxies in front of
+// the app, which would otherwise drop a quiet stream.
+const keepaliveInterval = 15 * time.Second
+
+// exportResults drops the fields the CSV export does not use. Synonyms alone
+// can push a few hundred compounds past the export size limit.
+func exportResults(results []resolver.CompoundResult) []resolver.CompoundResult {
+	out := slices.Clone(results)
+	for i := range out {
+		out[i].Synonyms = nil
+		out[i].Suggestions = nil
+	}
+	return out
+}
 
 type BatchStreamHandler struct {
 	tmpl     *template.Template
@@ -49,11 +66,14 @@ func (h *BatchStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
-	lastDone := -1
+	lastDone, lastGHS := -1, 0
+	lastWrite := time.Now()
 
 	for {
 		select {
 		case <-r.Context().Done():
+			// The client never reconnects, so nobody will read the result.
+			job.Cancel()
 			return
 		case <-ticker.C:
 			snap := job.Snapshot()
@@ -62,6 +82,18 @@ func (h *BatchStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				lastDone = snap.Done
 				fmt.Fprintf(w, "event: progress\ndata: %d/%d\n\n", snap.Done, snap.Total)
 				flusher.Flush()
+				lastWrite = time.Now()
+			}
+			if snap.GHSDone != lastGHS {
+				lastGHS = snap.GHSDone
+				fmt.Fprintf(w, "event: ghs\ndata: %d/%d\n\n", snap.GHSDone, snap.GHSTotal)
+				flusher.Flush()
+				lastWrite = time.Now()
+			}
+			if time.Since(lastWrite) > keepaliveInterval {
+				fmt.Fprint(w, ": keepalive\n\n")
+				flusher.Flush()
+				lastWrite = time.Now()
 			}
 
 			if !snap.Finished {
@@ -89,7 +121,7 @@ func (h *BatchStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					hasRoles = true
 				}
 			}
-			jsonBytes, err := json.Marshal(snap.Results)
+			jsonBytes, err := json.Marshal(exportResults(snap.Results))
 			if err != nil {
 				fmt.Fprintf(w, "event: error\ndata: Failed to encode results.\n\n")
 				flusher.Flush()
@@ -109,7 +141,7 @@ func (h *BatchStreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			// SSE data fields cannot contain bare newlines — collapse to spaces.
-			html := bytes.ReplaceAll(buf.Bytes(), []byte("\n"), []byte(" "))
+			html := strings.NewReplacer("\r", " ", "\n", " ").Replace(buf.String())
 			fmt.Fprintf(w, "event: done\ndata: %s\n\n", html)
 			flusher.Flush()
 			return

@@ -85,7 +85,7 @@ func (r *AutoResolver) resolve(ctx context.Context, input string, withSynonyms b
 		}
 		return r.name.resolve(ctx, input, withSynonyms)
 	}
-	if inchiKeyRE.MatchString(input) {
+	if inchiKeyRE.MatchString(input) || registryNumberRE.MatchString(input) {
 		return r.name.resolve(ctx, input, withSynonyms)
 	}
 	if strings.HasPrefix(input, "InChI=") {
@@ -118,7 +118,7 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 	results := make([]CompoundResult, len(inputs))
 	sem := make(chan struct{}, batchWorkers)
 	var wg sync.WaitGroup
-	var doneCount int32
+	var doneCount atomic.Int32
 
 	// Dedup: identical input strings resolve once and share the result —
 	// avoids wasting rate-limited PubChem calls on repeated identifiers.
@@ -155,7 +155,7 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 				res = CompoundResult{Input: in, Status: StatusError, Error: "API error: " + err.Error(), ResolvedAt: time.Now().UTC()}
 			}
 			results[idx] = res
-			n := int(atomic.AddInt32(&doneCount, 1))
+			n := int(doneCount.Add(1))
 			onResolve(n, len(inputs))
 		}(i, input)
 	}
@@ -204,6 +204,17 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 		}
 		ghsMap := make(map[int]*GHSData, len(cids))
 		var mu sync.Mutex
+		ghsDone := 0
+		progress := func() {
+			if opts.OnGHS == nil {
+				return
+			}
+			mu.Lock()
+			ghsDone++
+			n := ghsDone
+			mu.Unlock()
+			opts.OnGHS(n, len(cids))
+		}
 		var wg2 sync.WaitGroup
 		sem2 := make(chan struct{}, batchWorkers)
 		for _, cid := range cids {
@@ -212,6 +223,7 @@ func (r *AutoResolver) BatchWithProgress(ctx context.Context, inputs []string, o
 				defer wg2.Done()
 				sem2 <- struct{}{}
 				defer func() { <-sem2 }()
+				defer progress()
 				ghs, err := r.name.client.fetchGHS(ctx, c)
 				if err != nil {
 					log.Printf("WARN fetchGHS cid=%d: %v", c, err)
@@ -266,7 +278,7 @@ func (r *AutoResolver) Batch(ctx context.Context, inputs []string) ([]CompoundRe
 
 func (r *AutoResolver) Suggest(ctx context.Context, query string) ([]string, error) {
 	// Suppress autocomplete for SMILES and exact identifiers
-	if looksLikeSMILES(query) || casRE.MatchString(query) || inchiKeyRE.MatchString(query) {
+	if looksLikeSMILES(query) || registryNumberRE.MatchString(query) || inchiKeyRE.MatchString(query) {
 		return nil, nil
 	}
 	return r.name.Suggest(ctx, query)
