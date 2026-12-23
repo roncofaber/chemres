@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [v1.8.0] - 2026-12-23
+
+Corrects SMILES and ChemDraw results, and makes large batches more reliable. API users should note that `canonical_smiles` and `isomeric_smiles` have swapped values.
+
 ### Added
 - Hazard data now shows for single SMILES lookups
 - Batch progress now covers the hazard lookup phase
