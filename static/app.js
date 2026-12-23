@@ -62,7 +62,7 @@ function copyAsPng(svgEl, btn) {
       setTimeout(function() { btn.classList.remove('copy-btn--done'); }, 1500);
     }
     navigator.clipboard.write([new ClipboardItem({'image/png': pngBlob})])
-      .then(flash).catch(flash);
+      .then(flash).catch(function() {});
   });
 }
 
@@ -121,7 +121,7 @@ function copyPngDataUri(dataUri, btn) {
     btn.classList.add('copy-btn--done');
     setTimeout(function() { btn.classList.remove('copy-btn--done'); }, 1500);
   }
-  navigator.clipboard.write([new ClipboardItem({'image/png': blob})]).then(flash).catch(flash);
+  navigator.clipboard.write([new ClipboardItem({'image/png': blob})]).then(flash).catch(function() {});
 }
 
 function downloadPngDataUri(dataUri, name) {
@@ -197,9 +197,11 @@ function load3Dmol() {
   if (_3dmolPromise) return _3dmolPromise;
   _3dmolPromise = new Promise(function(resolve, reject) {
     var s = document.createElement('script');
-    s.src = 'https://unpkg.com/3dmol@2.5.5/build/3Dmol-min.js';
+    s.src = 'https://unpkg.com/3dmol@3.0.0/build/3Dmol-min.js';
+    s.integrity = 'sha384-im1q6KeE/I9CzisqKyDaaKEOraUbZkj2RCRtmq8lpMuZJTjPhLB1xXd8ZzMhxX3R';
+    s.crossOrigin = 'anonymous';
     s.onload  = resolve;
-    s.onerror = reject;
+    s.onerror = function(err) { _3dmolPromise = null; reject(err); };
     document.head.appendChild(s);
   });
   return _3dmolPromise;
@@ -361,8 +363,19 @@ function _sugAfterSwap() {
 
 /* ── Batch progress ─────────────────────────────────────────────── */
 var _batchES = null;
+var _batchRun = 0;        // bumped on start and cancel, so a late /batch/start reply is recognised as stale
+var _batchOpts = {};
+
+// The server stops a job when its stream disconnects, so opening the stream
+// and dropping it cancels a job that is no longer wanted.
+function abandonJob(job) {
+  fetch('/batch/stream?job=' + job)
+    .then(function(r) { if (r.body) r.body.cancel(); })
+    .catch(function() {});
+}
 
 function cancelBatch() {
+  _batchRun++;
   if (_batchES) { _batchES.close(); _batchES = null; }
   hideBatchProgress();
 }
@@ -375,8 +388,12 @@ function startBatch(e) {
   var data = new FormData(form);
   var synonymsCb = document.getElementById('opt-synonyms');
   var ghsCb      = document.getElementById('opt-ghs');
-  data.set('opt_synonyms', synonymsCb && !synonymsCb.checked ? '0' : '1');
-  data.set('opt_ghs',      ghsCb && ghsCb.checked ? '1' : '0');
+  _batchOpts = {
+    opt_synonyms: synonymsCb && !synonymsCb.checked ? '0' : '1',
+    opt_ghs:      ghsCb && ghsCb.checked ? '1' : '0'
+  };
+  Object.keys(_batchOpts).forEach(function(k) { data.set(k, _batchOpts[k]); });
+  var run = ++_batchRun;
 
   document.getElementById('batch-result').innerHTML = '';
   document.getElementById('batch-reset').style.display = 'flex';
@@ -385,6 +402,7 @@ function startBatch(e) {
   fetch('/batch/start', { method: 'POST', body: data })
     .then(function(r) { return r.json(); })
     .then(function(res) {
+      if (run !== _batchRun) { if (res.job) abandonJob(res.job); return; }
       if (res.error) { hideBatchProgress(); showBatchError(res.error); return; }
       var es = new EventSource('/batch/stream?job=' + res.job);
       _batchES = es;
@@ -396,6 +414,11 @@ function startBatch(e) {
         showBatchProgress(done / tot, done + ' / ' + tot);
       });
 
+      es.addEventListener('ghs', function(ev) {
+        var parts = ev.data.split('/');
+        showBatchProgress(parseInt(parts[0], 10) / parseInt(parts[1], 10), 'Hazards ' + parts[0] + ' / ' + parts[1]);
+      });
+
       es.addEventListener('done', function(ev) {
         es.close(); _batchES = null;
         hideBatchProgress();
@@ -405,19 +428,16 @@ function startBatch(e) {
         });
       });
 
+      // Fires for both server-sent error events (which carry data) and
+      // connection failures (which do not).
       es.addEventListener('error', function(ev) {
         es.close(); _batchES = null;
         hideBatchProgress();
-        showBatchError(ev.data || 'Could not reach PubChem — please try again.');
+        showBatchError(ev.data || 'Connection lost — please try again.');
       });
-
-      es.onerror = function() {
-        es.close(); _batchES = null;
-        hideBatchProgress();
-        showBatchError('Connection lost — please try again.');
-      };
     })
     .catch(function() {
+      if (run !== _batchRun) return;
       hideBatchProgress();
       showBatchError('Could not reach server.');
     });
@@ -477,6 +497,19 @@ function toggleBatchRow(row) {
   }
 }
 
+// Keeps the CSV export in step with the table after a row is retried.
+function updateExportResult(input, role, retriedDoc) {
+  var field    = document.querySelector('#batch-result input[name="results"]');
+  var newField = retriedDoc.querySelector('input[name="results"]');
+  if (!field || !newField) return;
+  var all   = JSON.parse(field.value);
+  var fresh = JSON.parse(newField.value)[0];
+  var idx   = all.findIndex(function(r) { return r.input === input && (r.role || '') === role && r.error; });
+  if (idx < 0 || !fresh) return;
+  all[idx] = fresh;
+  field.value = JSON.stringify(all);
+}
+
 function retryRow(btn) {
   var input = btn.dataset.input;
   var row   = btn.closest('tr');
@@ -485,6 +518,10 @@ function retryRow(btn) {
 
   var data = new FormData();
   data.append('inputs', input);
+  Object.keys(_batchOpts).forEach(function(k) { data.append(k, _batchOpts[k]); });
+  var roleCell = row.querySelector('.col-role');
+  var role     = roleCell ? roleCell.textContent : '';
+  if (role) data.append('role', role);
 
   fetch('/batch/start', { method: 'POST', body: data })
     .then(function(r) { return r.json(); })
@@ -501,10 +538,10 @@ function retryRow(btn) {
         var frag = document.createDocumentFragment();
         newTrs.forEach(function(tr) { frag.appendChild(tr); });
         row.replaceWith(frag);
+        updateExportResult(input, role, doc);
         updateSummaryPills();
       });
       es.addEventListener('error', function() { es.close(); btn.disabled = false; btn.textContent = '↺'; });
-      es.onerror = function() { es.close(); btn.disabled = false; btn.textContent = '↺'; };
     })
     .catch(function() { btn.disabled = false; btn.textContent = '↺'; });
 }
@@ -602,7 +639,7 @@ document.addEventListener('DOMContentLoaded', function() {
   document.getElementById('batch-reset').addEventListener('click', function() {
     document.getElementById('batch-form').reset();
     document.getElementById('batch-result').innerHTML = '';
-    hideBatchProgress();
+    cancelBatch();
     this.style.display = 'none';
   });
 

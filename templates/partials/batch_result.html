@@ -61,7 +61,7 @@
           <td colspan="{{if $.HasRoles}}8{{else}}7{{end}}" class="expand-cell">
             <div class="expand-card">
               {{if .Canonical}}
-              <div class="structure-wrap expand-structure" data-smiles="{{.Canonical}}" data-name="{{if .CommonName}}{{.CommonName}}{{else}}{{.IUPAC}}{{end}}" data-cid="{{.CID}}" data-formula="{{.Formula}}" style="display:block"></div>
+              <div class="structure-wrap expand-structure" data-smiles="{{or .Isomeric .Canonical}}" data-name="{{if .CommonName}}{{.CommonName}}{{else}}{{.IUPAC}}{{end}}" data-cid="{{.CID}}" data-formula="{{.Formula}}" style="display:block"></div>
               {{end}}
               <div class="expand-fields">
                 {{if or .CommonName .Formula}}<div class="expand-title">{{compoundTitle .CommonName .Formula}}</div>{{end}}

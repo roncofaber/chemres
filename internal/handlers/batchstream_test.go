@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"html/template"
 	"net/http"
@@ -48,7 +49,7 @@ func TestBatchStreamHandler_FinishedJob_Success(t *testing.T) {
 	stub := &stubResolver{}
 	h := NewBatchStreamHandler(mustParseStreamTemplate(t), stub, store)
 
-	id, job := store.New(2)
+	id, job, _ := store.New("", 2)
 	results := []resolver.CompoundResult{
 		{IUPAC: "water", Input: "water"},
 		{IUPAC: "ethanol", Input: "ethanol"},
@@ -80,7 +81,7 @@ func TestBatchStreamHandler_FinishedJob_Error(t *testing.T) {
 	store := &jobs.Store{}
 	h := NewBatchStreamHandler(mustParseStreamTemplate(t), &stubResolver{}, store)
 
-	id, job := store.New(1)
+	id, job, _ := store.New("", 1)
 	job.Finish(nil, fmt.Errorf("pubchem down"))
 
 	req := httptest.NewRequest(http.MethodGet, "/batch/stream?job="+id, nil)
@@ -90,5 +91,20 @@ func TestBatchStreamHandler_FinishedJob_Error(t *testing.T) {
 	body := w.Body.String()
 	if !strings.Contains(body, "event: error") {
 		t.Errorf("expected error event, got: %q", body)
+	}
+}
+
+func TestBatchStreamHandler_DisconnectCancelsJob(t *testing.T) {
+	store := &jobs.Store{}
+	h := NewBatchStreamHandler(mustParseStreamTemplate(t), &stubResolver{}, store)
+	id, job, _ := store.New("", 1)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	req := httptest.NewRequest(http.MethodGet, "/batch/stream?job="+id, nil).WithContext(ctx)
+	h.ServeHTTP(&flushRecorder{httptest.NewRecorder()}, req)
+
+	if job.Ctx.Err() == nil {
+		t.Error("job still running after the client disconnected")
 	}
 }

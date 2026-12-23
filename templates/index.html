@@ -10,14 +10,16 @@
   <meta property="og:url" content="https://chemres.app/">
   <meta property="og:title" content="ChemRes — Chemical Resolver">
   <meta property="og:description" content="Resolve chemical identifiers — SMILES, CAS numbers, names, InChIKeys, and InChI — via the PubChem REST API.">
-  <meta property="og:image" content="https://chemres.app/static/og-image.svg">
+  <meta property="og:image" content="https://chemres.app/static/og-image.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><polygon points='50,4 93,27.5 93,72.5 50,96 7,72.5 7,27.5' fill='none' stroke='%2322d3ee' stroke-width='9' stroke-linejoin='round'/><circle cx='50' cy='50' r='23' fill='none' stroke='%2322d3ee' stroke-width='7'/></svg>">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="/static/style.css?v={{.Version}}">
-  <script src="https://unpkg.com/htmx.org@2.0.4" defer></script>
-  <script src="https://unpkg.com/smiles-drawer@2/dist/smiles-drawer.min.js" defer></script>
+  <script src="https://unpkg.com/htmx.org@2.0.11/dist/htmx.min.js"
+          integrity="sha384-2OatzQy1H+Zd/IIrjr1TcuDGqLXeHhbooAyJY1KdQMKnr4LZ22k31GBLdYKHmVjg" crossorigin="anonymous" defer></script>
+  <script src="https://unpkg.com/smiles-drawer@2.4.2/dist/smiles-drawer.min.js"
+          integrity="sha384-LRC4uaF5O8kDk4KFwnk94mk+AeK6RoE29vlm6X+xyfdW59ImqvrHZRWy89CgUcSs" crossorigin="anonymous" defer></script>
   <script src="/static/app.js?v={{.Version}}" defer></script>
 </head>
 <body>
@@ -98,7 +100,7 @@
         <textarea id="batch-inputs" name="inputs" rows="5"
                   placeholder="CCO&#10;acetone&#10;64-17-5&#10;LFQSCWFLJHTTHZ-UHFFFAOYSA-N"
                   spellcheck="false" title="Ctrl/Cmd+Enter to resolve"></textarea>
-        <p class="hint">Accepts SMILES, names, CAS numbers, and InChIKeys. Or upload a file:</p>
+        <p class="hint">Accepts SMILES, names, CAS numbers, InChIKeys, and InChI. Or upload a text, Excel or ChemDraw CDXML file:</p>
         <div class="input-row">
           <input type="file" name="file" accept=".txt,.csv,.xlsx,.cdxml" style="flex:1;margin-bottom:0;align-self:center">
           <button class="btn" type="submit">Resolve All</button>

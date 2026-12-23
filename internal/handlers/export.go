@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
@@ -77,11 +78,13 @@ func (h *ExportHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	raw := r.FormValue("results")
-	if len(raw) > maxExportJSON {
-		http.Error(w, "results payload too large", http.StatusBadRequest)
+	r.Body = http.MaxBytesReader(w, r.Body, maxExportJSON)
+	var tooLarge *http.MaxBytesError
+	if err := r.ParseForm(); errors.As(err, &tooLarge) {
+		http.Error(w, "results payload too large", http.StatusRequestEntityTooLarge)
 		return
 	}
+	raw := r.FormValue("results")
 	var results []resolver.CompoundResult
 	if err := json.Unmarshal([]byte(raw), &results); err != nil {
 		http.Error(w, "invalid results data", http.StatusBadRequest)

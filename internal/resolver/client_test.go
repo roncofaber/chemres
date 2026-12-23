@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -157,5 +158,44 @@ func TestFetchProperties_NoRetryOn404(t *testing.T) {
 	}
 	if attempts != 1 {
 		t.Errorf("expected 1 attempt (no retry), got %d", attempts)
+	}
+}
+
+func TestMapProperties_CurrentSMILESFields(t *testing.T) {
+	var got CompoundResult
+	mapProperties(&got, propertyRow{SMILES: "C[C@@H](C(=O)O)N", ConnectivitySMILES: "CC(C(=O)O)N"})
+	if got.Isomeric != "C[C@@H](C(=O)O)N" || got.Canonical != "CC(C(=O)O)N" {
+		t.Errorf("isomeric %q, canonical %q", got.Isomeric, got.Canonical)
+	}
+}
+
+func TestFirstCAS_SkipsECNumbers(t *testing.T) {
+	if got := firstCAS([]string{"acetone", "200-662-2", "67-64-1"}); got != "67-64-1" {
+		t.Errorf("got %q, want 67-64-1", got)
+	}
+}
+
+func TestSmilesResolve_IncludesGHS(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/data/"):
+			fmt.Fprint(w, `{"Record":{"Section":[{"Section":[{"Section":[{"TOCHeading":"GHS Classification","Information":[
+				{"ReferenceNumber":1,"Name":"GHS Hazard Statements","Value":{"StringWithMarkup":[{"String":"H225: Highly flammable"}]}}]}]}]}]}}`)
+		case strings.Contains(r.URL.Path, "/property/"):
+			fmt.Fprint(w, `{"PropertyTable":{"Properties":[{"CID":702}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := newTestClient(srv)
+	c.viewBase = srv.URL
+
+	got, err := (&SmilesResolver{client: c}).Resolve(context.Background(), "CCO")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GHS == nil {
+		t.Error("no GHS data for a SMILES lookup")
 	}
 }

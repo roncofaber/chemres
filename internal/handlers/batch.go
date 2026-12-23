@@ -3,11 +3,11 @@ package handlers
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"html/template"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +18,33 @@ import (
 
 const maxBatchFileSize = 5 << 20
 const maxBatchInputs = 1000
+
+// maxExcelUnzipped bounds how far an .xlsx upload may expand; the production
+// machine has 256 MB of memory.
+const maxExcelUnzipped = 32 << 20
+
+// excelInputs reads identifiers from the first column of the first sheet,
+// stopping once the batch limit is exceeded.
+func excelInputs(f *excelize.File) ([]string, error) {
+	rows, err := f.Rows(f.GetSheetName(0))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var inputs []string
+	for rows.Next() && len(inputs) <= maxBatchInputs {
+		row, err := rows.Columns()
+		if err != nil {
+			return nil, err
+		}
+		if len(row) > 0 {
+			if t := stripComment(row[0]); t != "" {
+				inputs = append(inputs, t)
+			}
+		}
+	}
+	return inputs, rows.Error()
+}
 
 // stripComment removes a full-line or trailing "# comment". A trailing comment
 // is only stripped when the # is preceded by whitespace, so SMILES triple
@@ -75,7 +102,7 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxBatchFileSize)
 
 	var inputs []string
-	var roleMap map[string]string
+	var roles []string // parallel to inputs; empty when roles are unknown
 
 	if raw := strings.TrimSpace(r.FormValue("inputs")); raw != "" {
 		scanner := bufio.NewScanner(strings.NewReader(raw))
@@ -85,8 +112,7 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if err := scanner.Err(); err != nil {
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(startResponse{Error: "Failed to read inputs."})
+			writeJSON(w, http.StatusOK, startResponse{Error: "Failed to read inputs."})
 			return
 		}
 	} else {
@@ -96,8 +122,7 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if err.Error() == "http: request body too large" {
 				msg = "File too large — maximum size is 5 MB."
 			}
-			w.Header().Set("Content-Type", "application/json")
-			json.NewEncoder(w).Encode(startResponse{Error: msg})
+			writeJSON(w, http.StatusOK, startResponse{Error: msg})
 			return
 		}
 		defer file.Close()
@@ -105,44 +130,31 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(strings.ToLower(header.Filename), ".cdxml") {
 			data, err := io.ReadAll(file)
 			if err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(startResponse{Error: "Could not read CDXML file."})
+				writeJSON(w, http.StatusOK, startResponse{Error: "Could not read CDXML file."})
 				return
 			}
 			parseCtx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 			entries, err := parseCDXML(parseCtx, data)
 			cancel()
 			if err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(startResponse{Error: "Could not parse CDXML file."})
+				writeJSON(w, http.StatusOK, startResponse{Error: "Could not parse CDXML file."})
 				return
 			}
-			roleMap = make(map[string]string, len(entries))
 			for _, e := range entries {
 				inputs = append(inputs, e.Input)
-				roleMap[e.Input] = e.Role
+				roles = append(roles, e.Role)
 			}
 		} else if strings.HasSuffix(strings.ToLower(header.Filename), ".xlsx") {
-			f, err := excelize.OpenReader(file)
+			f, err := excelize.OpenReader(file, excelize.Options{UnzipSizeLimit: maxExcelUnzipped})
 			if err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(startResponse{Error: "Could not read Excel file."})
+				writeJSON(w, http.StatusOK, startResponse{Error: "Could not read Excel file."})
 				return
 			}
 			defer f.Close()
-			sheet := f.GetSheetName(0)
-			rows, err := f.GetRows(sheet)
+			inputs, err = excelInputs(f)
 			if err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(startResponse{Error: "Could not read Excel sheet."})
+				writeJSON(w, http.StatusOK, startResponse{Error: "Could not read Excel sheet."})
 				return
-			}
-			for _, row := range rows {
-				if len(row) > 0 {
-					if t := stripComment(row[0]); t != "" {
-						inputs = append(inputs, t)
-					}
-				}
 			}
 		} else {
 			scanner := bufio.NewScanner(file)
@@ -152,22 +164,29 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if err := scanner.Err(); err != nil {
-				w.Header().Set("Content-Type", "application/json")
-				json.NewEncoder(w).Encode(startResponse{Error: "Failed to read uploaded file."})
+				writeJSON(w, http.StatusOK, startResponse{Error: "Failed to read uploaded file."})
 				return
 			}
 		}
 	}
 
 	if len(inputs) == 0 {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(startResponse{Error: "No valid inputs found — enter one per line."})
+		writeJSON(w, http.StatusOK, startResponse{Error: "No valid inputs found — enter one per line."})
 		return
 	}
 	if len(inputs) > maxBatchInputs {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(startResponse{Error: fmt.Sprintf("Too many identifiers — maximum is %d per batch (got %d).", maxBatchInputs, len(inputs))})
+		writeJSON(w, http.StatusOK, startResponse{Error: fmt.Sprintf("Too many identifiers — maximum is %d per batch.", maxBatchInputs)})
 		return
+	}
+
+	for _, in := range inputs {
+		if len(in) > maxInputLength {
+			writeJSON(w, http.StatusOK, startResponse{Error: fmt.Sprintf("One or more identifiers exceed the maximum length of %d characters.", maxInputLength)})
+			return
+		}
+	}
+	if role := r.FormValue("role"); role != "" && roles == nil {
+		roles = slices.Repeat([]string{role}, len(inputs))
 	}
 
 	ip := realClientIP(r)
@@ -175,22 +194,24 @@ func (h *BatchStartHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Synonyms: r.FormValue("opt_synonyms") != "0",
 		GHS:      r.FormValue("opt_ghs") == "1",
 	}
-	id, job := h.store.New(len(inputs))
+	id, job, err := h.store.New(ip, len(inputs))
+	if err != nil {
+		writeJSON(w, http.StatusOK, startResponse{Error: "Too many batches are running — wait for one to finish and try again."})
+		return
+	}
+	opts.OnGHS = job.SetGHS
 
 	go func() {
 		ctx := resolver.WithClientIP(job.Ctx, ip)
 		ctx = resolver.WithBatchOpts(ctx, opts)
 		results, err := h.resolver.BatchWithProgress(ctx, inputs, func(_, _ int) { job.Incr() })
 		if err == nil {
-			for i := range results {
-				if roleMap != nil {
-					results[i].Role = roleMap[results[i].Input]
-				}
+			for i := range roles {
+				results[i].Role = roles[i]
 			}
 		}
 		job.Finish(results, err)
 	}()
 
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(startResponse{Job: id, Total: len(inputs)})
+	writeJSON(w, http.StatusOK, startResponse{Job: id, Total: len(inputs)})
 }

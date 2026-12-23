@@ -12,7 +12,7 @@ func newTestStore() *Store { return &Store{} }
 
 func TestStore_New(t *testing.T) {
 	s := newTestStore()
-	id, job := s.New(10)
+	id, job, _ := s.New("", 10)
 	if id == "" {
 		t.Fatal("expected non-empty ID")
 	}
@@ -32,7 +32,7 @@ func TestStore_Get_Missing(t *testing.T) {
 
 func TestJob_Incr(t *testing.T) {
 	s := newTestStore()
-	_, job := s.New(5)
+	_, job, _ := s.New("", 5)
 	job.Incr()
 	job.Incr()
 	job.Incr()
@@ -47,7 +47,7 @@ func TestJob_Incr(t *testing.T) {
 
 func TestJob_Finish_Success(t *testing.T) {
 	s := newTestStore()
-	_, job := s.New(2)
+	_, job, _ := s.New("", 2)
 	results := []resolver.CompoundResult{{IUPAC: "water"}}
 	job.Finish(results, nil)
 	snap := job.Snapshot()
@@ -64,7 +64,7 @@ func TestJob_Finish_Success(t *testing.T) {
 
 func TestJob_Finish_Error(t *testing.T) {
 	s := newTestStore()
-	_, job := s.New(1)
+	_, job, _ := s.New("", 1)
 	job.Finish(nil, errSentinel)
 	snap := job.Snapshot()
 	if !snap.Finished {
@@ -79,7 +79,7 @@ var errSentinel = fmt.Errorf("sentinel error")
 
 func TestStore_SweepExpired(t *testing.T) {
 	s := newTestStore()
-	id, job := s.New(1)
+	id, job, _ := s.New("", 1)
 
 	job.mu.Lock()
 	job.lastActive = time.Now().Add(-11 * time.Minute)
@@ -100,7 +100,7 @@ func TestStore_SweepExpired(t *testing.T) {
 
 func TestStore_SweepKeepsFresh(t *testing.T) {
 	s := newTestStore()
-	id, _ := s.New(1)
+	id, _, _ := s.New("", 1)
 	s.sweepOnce()
 	_, ok := s.Get(id)
 	if !ok {

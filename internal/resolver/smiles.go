@@ -2,7 +2,6 @@ package resolver
 
 import (
 	"context"
-	"log"
 	"sync"
 	"time"
 )
@@ -55,15 +54,7 @@ func (r *SmilesResolver) resolve(ctx context.Context, input string, withSynonyms
 	mapProperties(&result, p)
 
 	if withSynonyms {
-		if cas, syns, err := r.client.fetchSynonyms(ctx, p.CID); err != nil {
-			log.Printf("WARN fetchSynonyms cid=%d: %v", p.CID, err)
-		} else if cas != "" || len(syns) > 0 {
-			result.CAS = cas
-			result.Synonyms = syns
-			if result.CommonName == "" {
-				result.CommonName = firstCommonName(syns)
-			}
-		}
+		r.client.addSynonymsAndGHS(ctx, &result)
 	}
 	return result, nil
 }

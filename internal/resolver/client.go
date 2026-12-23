@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -28,14 +29,20 @@ const propertyFields = "IUPACName,MolecularFormula,MolecularWeight,InChIKey,Cano
 const (
 	rateLimitPerSec = 4
 	rateBurst       = 4
-	maxRetries      = 3
+	// PubChem's usage policy allows 5 requests/s per source address, which all
+	// of this server's users share.
+	globalRatePerSec = 5
+	maxRetries       = 3
 )
 
 var retryBackoffs = []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, 1000 * time.Millisecond}
 
 var ErrNotFound = errors.New("not found")
 var errBadInput = errors.New("bad input")
-var casRE = regexp.MustCompile(`^\d+-\d+-\d+$`)
+var casRE = regexp.MustCompile(`^\d{2,7}-\d{2}-\d$`)
+
+// registryNumberRE also matches EC numbers (NNN-NNN-N) and similar codes.
+var registryNumberRE = regexp.MustCompile(`^\d+-\d+-\d+$`)
 var inchiKeyRE = regexp.MustCompile(`^[A-Z]{14}-[A-Z]{10}-[A-Z]$`)
 
 // isValidCAS reports whether s has correct CAS Registry Number shape AND check digit.
@@ -47,9 +54,6 @@ func isValidCAS(s string) bool {
 		return false
 	}
 	digits := strings.ReplaceAll(s, "-", "")
-	if len(digits) < 5 {
-		return false
-	}
 	sum, weight := 0, 1
 	for i := len(digits) - 2; i >= 0; i-- {
 		sum += int(digits[i]-'0') * weight
@@ -59,9 +63,18 @@ func isValidCAS(s string) bool {
 	return sum%10 == check
 }
 
+func firstCAS(synonyms []string) string {
+	for _, s := range synonyms {
+		if isValidCAS(s) {
+			return s
+		}
+	}
+	return ""
+}
+
 func firstCommonName(synonyms []string) string {
 	for _, s := range synonyms {
-		if casRE.MatchString(s) || inchiKeyRE.MatchString(s) {
+		if registryNumberRE.MatchString(s) || inchiKeyRE.MatchString(s) {
 			continue
 		}
 		if strings.ContainsRune(s, ':') {
@@ -71,6 +84,8 @@ func firstCommonName(synonyms []string) string {
 	}
 	return ""
 }
+
+var globalLimiter = rate.NewLimiter(globalRatePerSec, globalRatePerSec)
 
 // limiterIdleTTL is how long a per-IP rate limiter survives without traffic
 // before the sweep goroutine drops it.
@@ -86,6 +101,7 @@ type pubchemClient struct {
 	viewBase         string
 	autocompleteBase string
 	http             *http.Client
+	global           *rate.Limiter
 	limiters         sync.Map
 }
 
@@ -95,6 +111,7 @@ func newPubchemClient() *pubchemClient {
 		viewBase:         pubchemViewBase,
 		autocompleteBase: pubchemAutocomplete,
 		http:             &http.Client{Timeout: 15 * time.Second},
+		global:           globalLimiter,
 	}
 	go func() {
 		ticker := time.NewTicker(time.Minute)
@@ -165,6 +182,11 @@ func (c *pubchemClient) do(ctx context.Context, req *http.Request) (*http.Respon
 			case <-ctx.Done():
 				return nil, ctx.Err()
 			case <-time.After(retryBackoffs[attempt-1]):
+			}
+		}
+		if c.global != nil {
+			if err := c.global.Wait(ctx); err != nil {
+				return nil, err
 			}
 		}
 		resp, err = c.http.Do(req.Clone(ctx))
@@ -278,17 +300,18 @@ func (c *pubchemClient) fetchProperties(ctx context.Context, namespace, identifi
 }
 
 // mapProperties copies a PubChem property row into a result, falling back to
-// the deprecated field names when the preferred ones are absent.
+// the current field names when the deprecated ones are absent. PubChem's SMILES
+// carries stereochemistry and isotopes; ConnectivitySMILES does not.
 func mapProperties(result *CompoundResult, p propertyRow) {
 	result.CID = p.CID
 	result.IUPAC = p.IUPACName
 	result.Canonical = p.CanonicalSMILES
 	if result.Canonical == "" {
-		result.Canonical = p.SMILES
+		result.Canonical = p.ConnectivitySMILES
 	}
 	result.Isomeric = p.IsomericSMILES
 	if result.Isomeric == "" {
-		result.Isomeric = p.ConnectivitySMILES
+		result.Isomeric = p.SMILES
 	}
 	result.Formula = p.MolecularFormula
 	result.MW = p.MolecularWeight
@@ -331,13 +354,7 @@ func (c *pubchemClient) fetchSynonyms(ctx context.Context, cid int) (cas string,
 		return "", nil, nil
 	}
 	synonyms = sr.InformationList.Information[0].Synonym
-	for _, syn := range synonyms {
-		if casRE.MatchString(syn) {
-			cas = syn
-			break
-		}
-	}
-	return cas, synonyms, nil
+	return firstCAS(synonyms), synonyms, nil
 }
 
 type synonymBatchEntry struct {
@@ -361,9 +378,7 @@ func (c *pubchemClient) fetchSynonymsBatch(ctx context.Context, cids []int) (map
 		if err != nil {
 			return nil, err
 		}
-		for cid, entry := range m {
-			out[cid] = entry
-		}
+		maps.Copy(out, m)
 	}
 	return out, nil
 }
@@ -399,14 +414,7 @@ func (c *pubchemClient) fetchSynonymsChunk(ctx context.Context, cids []int) (map
 	}
 	m := make(map[int]synonymBatchEntry, len(sr.InformationList.Information))
 	for _, entry := range sr.InformationList.Information {
-		var cas string
-		for _, syn := range entry.Synonym {
-			if casRE.MatchString(syn) {
-				cas = syn
-				break
-			}
-		}
-		m[entry.CID] = synonymBatchEntry{CAS: cas, Synonyms: entry.Synonym}
+		m[entry.CID] = synonymBatchEntry{CAS: firstCAS(entry.Synonym), Synonyms: entry.Synonym}
 	}
 	return m, nil
 }
@@ -568,6 +576,44 @@ func (c *pubchemClient) fetchGHS(ctx context.Context, cid int) (*GHSData, error)
 		return nil, nil // not classified or no data
 	}
 	return ghs, nil
+}
+
+// addSynonymsAndGHS fills in CAS, synonyms and hazard data for a resolved
+// compound. Failures are logged and leave the fields empty.
+func (c *pubchemClient) addSynonymsAndGHS(ctx context.Context, result *CompoundResult) {
+	var (
+		wg     sync.WaitGroup
+		cas    string
+		syns   []string
+		synErr error
+		ghs    *GHSData
+		ghsErr error
+	)
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		cas, syns, synErr = c.fetchSynonyms(ctx, result.CID)
+	}()
+	go func() {
+		defer wg.Done()
+		ghs, ghsErr = c.fetchGHS(ctx, result.CID)
+	}()
+	wg.Wait()
+
+	if synErr != nil {
+		log.Printf("WARN fetchSynonyms cid=%d: %v", result.CID, synErr)
+	} else {
+		result.CAS = cas
+		result.Synonyms = syns
+		if result.CommonName == "" {
+			result.CommonName = firstCommonName(syns)
+		}
+	}
+	if ghsErr != nil {
+		log.Printf("WARN fetchGHS cid=%d: %v", result.CID, ghsErr)
+	} else {
+		result.GHS = ghs
+	}
 }
 
 type autocompleteResponse struct {
